@@ -1,0 +1,499 @@
+SEGASONIC THE HEDGEHOG (ARCADE, 1993) ON THE SEGA 32X - PORTING NOTES
+=====================================================================
+
+These notes come from getting the arcade game running on a Wii (big-endian
+PowerPC, 729 MHz), plus measurements of the game made for this file. They were
+put together with AI help. Every line falls into one of three kinds:
+
+  [M]  measured, by running the decompiled game with counters in it
+  [D]  read from the source code or documentation
+  [J]  judgement or an estimate - test it before you build on it
+
+This file has no game code, graphics or ROM data in it.
+
+UPDATED 26 DECEMBER 2026. What is new:
+  * The Wii version now runs at full speed on real hardware. Section 13 has the
+    before and after numbers and exactly what we changed.
+  * Section 14 says what those lessons mean for a 32X version, including a
+    warning about how much time the game logic itself may need.
+  * Sections 1 and 10 have been corrected to match.
+  * Section 15 is feedback on a video of a 32X port of the game already running.
+
+
+1. THE SHORT VERSION
+--------------------
+
+* Don't start from V60 assembly. The whole game has been decompiled to C.
+* Don't port the arcade board. Port the GAME. In our tests the game's own logic
+  was under 1% of the work. Nearly all the rest was software imitating the
+  System 32 video and sound chips. [M]
+* We made that mistake first. With the board's video and sound kept in software
+  it was too slow even on a 729 MHz Wii: 21.9 ms a frame on average, when a
+  frame lasts 16.7. Once we stopped drawing pixels like the board does, the same
+  game took 4.8 ms. See section 13. [M]
+* The game asks less of its video hardware than System 32 can do: 320x224,
+  few colours, few sprites, and backgrounds scaled only on the island map. [M]
+* The hard parts are the graphics ROM (12 MB of sprites), drawing three
+  background layers plus sprites in software, and squeezing the sound down.
+
+
+2. START HERE: THE DECOMPILATION
+--------------------------------
+
+https://github.com/cheviman/segasonic-decomp
+https://github.com/cheviman/segasonic-port
+Both are by cheviman (Sebastian Toyos), BSD 3-Clause. Keep the copyright notice.
+
+[D] What you get:
+  * the V60 program as readable C, with names (symbols.txt, src/)
+  * the Z80 sound program as C (src/sound/, sound_symbols.txt)
+  * a model of the board (runtime/src/): use it as a REFERENCE, not as your
+    renderer
+  * extract_assets.py: with your own ROM set it writes sprites as PNG sheets,
+    tiles, music and effects as MIDI, samples as WAV, and the data tables
+  * 98 recorded input scripts covering every stage, the ending and the test mode
+  * the project says it matches MAME frame by frame, including picture and sound
+
+The ROM set is MAME's "sonic" (Japan, rev. C), 18 files. verify_rom.py checks it.
+
+The scripts are the best testing tool you will have. Run the same script on your
+port and on the PC build, then compare the game's RAM each frame. The first frame
+that differs points at your bug.
+
+segasonic-port adds a console version you can borrow from: menus, no coins, time
+attack, and English text. The English lines are already in the Japanese ROM; the
+arcade program just never shows them. See console/replaced.txt and
+console/PLAN.md.
+
+
+3. WHAT THE GAME DOES EACH FRAME (MEASURED)
+-------------------------------------------
+
+21 runs: 18 stage-select slots with one player, one three-player game, the
+attract mode and the ending. About 355,000 frames. The scripted players walk
+about and die, so continue and game-over screens are counted too. Treat these as
+a guide, not a worst case.
+
+                               one player         three players
+                               (stage runs)       (one long run)
+  sprites, typical frame       4 - 21             45
+  sprites, peak                185 (note 1)       127
+  sprite pixels drawn,
+    typical frame              2,000 - 32,000     46,000
+    busiest 1% of frames       about 100,000      155,000
+  sprite pixels read from ROM,
+    typical frame              3,000 - 62,000     100,000
+  colours on screen, typical   52 - 71            219
+  colours on screen, peak      93 - 296           554
+
+  Note 1: many runs hit exactly 185, so it is probably one particular screen and
+  not normal play.
+
+Other findings [M]:
+  * Resolution: 320x224 in play. The board also has a 416x224 mode. The MiSTer
+    project says the opening screens use it.
+  * Sprites are nearly all 4 bits a pixel. 8-bit sprites showed up only in the
+    attract mode, the ending and the last stage slot, 4 at most.
+  * The board's sprite shadows, 16-entry sprite colour tables and sprites
+    drawn from RAM were never used. You can probably leave them out.
+  * About half the sprite pixels read are transparent. Skipping them quickly
+    matters more than copying the solid ones quickly.
+  * Most frames have a stretched sprite, but usually only one. The commonest by
+    far is a 32x8 piece stretched sideways, which looks like a gauge. Really
+    scaled ones (dust at 16x16 -> 32x32, a few big ones) are rare. A fast 1:1
+    path plus a slow scaling path is enough.
+  * Backgrounds are zoomed in ONE place that we found: the island map screens
+    between areas (a few hundred frames, the amount changing every frame).
+    Everywhere else both zoomable layers sit at 1:1. On the 32X a few
+    pre-drawn sizes of the island, or a plain cut, would do.
+  * Line scroll appeared only in the attract mode, the ending and the last slot.
+  * Usual layers: text, NBG0, NBG1, and either NBG2 or NBG3. One is often a full
+    screen, and the others cover part of it.
+  * Colour blending was on in parts of slots 04, 09 and 10, and for most of
+    the three-player run. It is the likely reason colours go past 256 there.
+  * Tilemaps hardly change in play: 0 words in a typical frame, 22 or fewer in
+    99% of one-player frames. Big rewrites happen at scene changes.
+  * Palette changes happen in 0 - 7% of one-player frames.
+  * The game touched only 9 - 18 KB of the board's 64 KB work RAM (stack not
+    counted).
+
+Where the time goes, counted in x86 instructions [M]:
+  * game logic                      about 70,000 - 81,000 a frame on average
+                                    (three players is the high end; the busiest
+                                    1% of frames took about twice as long)
+  * System 32 video in software     about 20,000,000 a frame
+  * the sound board in software     2,500,000 - 4,400,000 a frame
+
+A lot of the game logic is build_sprite_list(), which goes through the board's
+slow memory functions and writes a System 32 sprite list. You don't need that
+list. Walk the same depth buckets and draw directly.
+
+
+4. WHAT YOU HAVE TO WORK WITH
+-----------------------------
+
+[D] One SH-2 at 23.01 MHz gets about 383,000 cycles in a 60 Hz frame.
+
+  SDRAM          256 KB. A read is a 12-cycle burst of 8 words. A write is 2
+                 cycles a word.
+  Cartridge      6 - 15 wait cycles on each SH-2 access. Slow, so read in order
+                 and keep hot code and tables in SDRAM.
+  Frame buffer   2 x 128 KB. About 5 cycles a word written once the FIFO is full.
+  Line table     The first 256 words. Each line can start anywhere, so vertical
+                 scrolling is nearly free.
+  Overwrite area 0x24020000 up: bytes of zero are not written. That is free
+                 transparency for sprites.
+
+A sum worth doing first [J]: filling 320x224 in 8-bit mode is 35,840 words. At 5
+cycles each that is about 179,000 cycles, nearly HALF of one SH-2's frame, before
+you have worked out a single pixel. Redrawing three layers from scratch at 60 fps
+will not fit.
+
+
+5. A PLAN THAT COULD WORK
+-------------------------
+
+All of this section is [J] unless marked.
+
+Video
+  * Use the 8-bit packed pixel mode. One player usually needs under 130 colours
+    on screen, so 256 is fine if you hand palette slots out as they are needed.
+    One slot (09) and the three-player game go over.
+  * Drop real blending first. A dither or a fixed darker palette row costs far
+    less and brings the colour count back down.
+  * Keep the floor in an off-screen area bigger than the screen and move the line
+    table. Draw only the tiles that come into view, and repair only what sprites
+    covered last frame. Remember there are two buffers.
+  * A buffer holds 130,560 bytes after the line table: 408 lines of 320 pixels,
+    or 340 lines of 384.
+  * Give the Mega Drive's own planes what suits them: the HUD, text, and a simple
+    back layer. They have four 16-colour palettes from 512 colours, so detailed
+    art will need redrawing.
+  * Convert sprites ahead of time to runs (skip N, copy N). Half the pixels are
+    transparent.
+  * Aim for 30 fps of drawing with 60 Hz logic first. The logic runs per frame, so
+    run it twice instead of changing its speeds.
+
+Splitting the work
+  * Primary SH-2: game logic, then the background.
+  * Secondary SH-2: sprites, plus sound mixing from a timer interrupt.
+  * 68000: controllers, MD video, FM music, bank switching.
+  * The caches do not watch each other. Use uncached addresses, or purge, for
+    anything both SH-2s touch.
+
+Players
+  * Get one player solid first. Three players is about double the drawing.
+
+
+6. BYTE ORDER (THIS ONE WILL BITE YOU)
+--------------------------------------
+
+[D] The V60 is little-endian and the SH-2 is big-endian. The decompiled C keeps
+RAM and tables in V60 order and reads them through typed pointers. Compiled as it
+is on an SH-2, it reads garbage.
+
+What we did on the Wii: GCC's scalar_storage_order("little-endian") on every
+struct that maps game RAM or ROM data, plus small little-endian types for the
+16/32-bit tables. It needed about 750 edits, mostly scripted. Afterwards the
+big-endian build gave the same state, picture and sound as the PC build for every
+frame we checked (about 900, attract mode and a started game). The attribute works in C on GCC 6 and later.
+
+For the 32X [J]: use that to get running and prove it correct, then remove it. The
+SH-2 has no byte-swapped load, so every access pays for extra instructions.
+Convert the ROM tables to big-endian on your PC and keep RAM in native order.
+Watch for:
+  * code that reads one byte of a 16- or 32-bit variable
+  * 32-bit writes that cover two 16-bit fields
+  * object links stored as the low 16 bits of an address
+
+Also: 32-bit accesses must be aligned to 4 on the SH-2 and 16-bit ones to 2. The
+V60 does not care, and some of the game's tables are packed. The SH-2 raises an
+address error if you get it wrong.
+
+
+7. HOW THE GAME IS BUILT
+------------------------
+
+[D] From the source:
+  * Objects are 0xA0 bytes and players 0x200, linked by 16-bit addresses.
+  * The view is a plain isometric projection in 16.16 fixed point:
+        screen x  ~ (x + y) * 0.707
+        screen y  ~ (y - x) * 0.707 / 2 + z
+    See project_object() in src/engine/geometry.c. No division needed.
+  * Sprites are sorted into 256 depth buckets and drawn back to front. A sprite
+    can be made of up to 16 parts.
+  * The floor is a list of blocks with heights and slopes. The game keeps a short
+    list of the ones near the screen.
+  * Stage order: 07 06 05 08 09 0A 03 04 10 0C 0D 0E 0F 0B 11 (hex). Several slots
+    share data: 0E reuses most of 0C, 0F most of 0D, and stage 6 is a scene rather
+    than a playable stage. So there is less unique content than the slot numbers
+    suggest.
+
+Protection: the board has an FD1149 chip. When the game writes the "cleared
+stages" word at 20E5C4, the chip writes the next stage number to 20F06E and clears
+the stage-setup flags at 20F0BC. Without that the game never moves on properly.
+See level_load_protection() in runtime/src/machine.c. It is a few lines.
+
+Trackball: the game reads signed counts each frame and works on x*x + y*y with a
+cap. It ignores any axis over 96 (0x60) counts in one frame and keeps the old
+value, so do NOT send huge numbers. On the Wii a D-pad sent 30 counts a frame per
+axis, and an analog stick scaled up to 30. On the 32X a D-pad that ramps up over a
+few frames should feel better than a fixed value. The Mega Drive mouse is a
+natural fit.
+
+Code size: the game code came to about 840 KB when compiled for PowerPC at -Os,
+without the sound program. SH-2 instructions are half the size, so expect
+something smaller, but set aside at least 0.5 MB until you have compiled it. [M/J]
+
+
+8. GRAPHICS ROM AND CARTRIDGE SIZE
+----------------------------------
+
+[D] What is in the arcade ROMs:
+    program and tables    0.75 MB
+    background tiles      2 MB
+    sprites               12 MB
+    sound program         0.25 MB
+    samples               3 MB
+    total                 18 MB
+
+[M] One run through a stage slot used roughly 1.2 - 2.3 MB of sprite data and
+1,400 - 2,300 different 16x16 tiles (128 bytes each). That counts every screen in
+the run, not just the stage.
+
+A plain cartridge is 4 MB, so you either cut and compress hard or switch banks.
+
+[D] The standard Sega mapper (people call it the SSF2 mapper):
+  * 8 windows of 512 KB. The first is fixed, and its register at A130F1 controls
+    save RAM. The other seven are set at A130F3 to A130FF, odd addresses.
+  * Six bits pick the bank: 64 x 512 KB = 32 MB at most.
+  * Only the 68000 can write to the mapper. The SH-2s have to ask it.
+  * To switch: 68000 interrupts off, set the RV bit, write the bank, clear RV,
+    interrupts on. While RV is set, any SH-2 that touches the cartridge stops. So
+    park both in SDRAM or cache first, interrupt handlers included.
+  * Real hardware limits are lower than 32 MB. A 2018 post put the Mega Everdrive
+    of that time at 15 MB. Some old flash carts only do part of the mapper.
+  * Don't map ROM straight across 400000-7FFFFF. It works on some consoles only.
+
+[J] Put one stage's art in as few banks as you can, and switch at stage starts.
+
+
+9. SOUND
+--------
+
+[D] The arcade board: a Z80, two YM3438 (12 FM voices) and an RF5C68 (8 sample
+voices). There are 175 samples. The decompilation has the whole driver, and exports
+the music as MIDI and the samples as WAV.
+
+What fits a Mega Drive + 32X [J]:
+  * The Mega Drive's YM2612 is nearly the same chip as ONE YM3438, so the arcade
+    instrument settings carry over. You have 6 voices instead of 12, so each song
+    needs cutting down by hand.
+  * Mix drums, voices and effects from samples on an SH-2 and play them by PWM.
+  * 11 to 16 kHz mono 8-bit is a sensible start. 3 MB of samples will need cutting.
+  * Do not emulate the two YM3438s in software. It took millions of instructions a
+    frame on a PC.
+
+
+10. ORDER OF WORK
+-----------------
+
+ 1. Build segasonic-decomp on a PC. Extract the assets. Run a test script.
+ 2. Build the 32X starter project and get it on real hardware or an emulator.
+ 3. Compile only the game logic for SH-2, with no video or sound. Run a script and
+    compare RAM with the PC, frame by frame. Fix byte order and alignment here,
+    while there is nothing else to blame.
+ 4. Time the logic on real hardware. Move the hot functions to SDRAM.
+ 5. Draw one still floor. Then scroll it. Then add sprites at 1:1.
+ 6. Add palettes, scaling, HUD and text.
+ 7. Add sound effects by PWM, then FM music.
+ 8. Do one stage from start to finish before you touch the others. Stage 5 is a
+    good pick: no blending was seen there and it peaked at 134 colours.
+
+Step 4 matters more than it looks. Do it before you write any drawing code, for
+the reason in section 14.
+
+Measure on real hardware early. Most emulators are kinder about cartridge and
+frame buffer waits than the console is.
+
+
+11. LINKS
+---------
+
+Opened and checked for these notes:
+  Decompilation     https://github.com/cheviman/segasonic-decomp
+  Ports             https://github.com/cheviman/segasonic-port
+  32X wiki + docs   https://github.com/viciious/32XDK/wiki
+                    (see "SH2 on the 32X", "Video", "Bank switching" and
+                    "Bugs and quirks")
+  C starter         https://github.com/pw32x/barebones32xproject
+                    (MIT. C on both the SH-2 and Mega Drive sides, sprites and
+                    a tilemap example. Needs the toolchain below.)
+  Doom 32X          https://github.com/viciious/d32xr
+                    (the best example of two SH-2s sharing the drawing. Mixed
+                    licences: read license.txt before copying code.)
+  MiSTer core       https://github.com/MiSTer-devel/Arcade-SegaSystem32_MiSTer
+                    (GPL-3.0. Good notes on the board's video timing.)
+  Mapper size       http://gendev.spritesmind.net/forum/viewtopic.php?t=2900
+  Mapper on 32X     https://gendev.spritesmind.net/forum/viewtopic.php?t=82
+
+Suggested, but not opened for these notes:
+  Toolchain         https://github.com/viciious/32XDK/releases
+                    http://gendev.spritesmind.net/forum/viewtopic.php?t=3024
+  MAME driver       https://github.com/mamedev/mame/blob/master/src/mame/sega/segas32.cpp
+                    (segas32_v.cpp beside it is the video)
+  Official 32X docs https://segaretro.org/32X_official_documentation
+  SH7604 manual     https://segaretro.org/images/2/2c/SH7604_Hardware_Manual.pdf
+  SH-1/SH-2 manual  https://antime.kapsi.fi/sega/files/h12p0.pdf
+  SH instructions   https://shared-ptr.com/sh_insns.html
+  SH-2 speed tips   http://cyberwarriorx.com/sh2-assembly-optimizations
+  32X guide         https://devster.monkeeh.com/sega/32xguide1.txt
+  RF5C68 thread     https://gendev.spritesmind.net/forum/viewtopic.php?t=3293
+  Mapper + SGDK     https://gendev.spritesmind.net/forum/viewtopic.php?t=3256
+
+
+12. CREDIT AND SHARING
+----------------------
+
+* Credit cheviman (Sebastian Toyos) for the decompilation, and the 32X toolchain
+  and sample authors for whatever you use.
+* Never share the ROMs or a finished cartridge image with the game's data in it.
+  Ship a builder that takes the player's own ROM set, as the decompilation does.
+
+
+13. HOW THE WII VERSION GOT TO FULL SPEED
+-----------------------------------------
+
+Real numbers from a real Wii (729 MHz, 240p output) [M]:
+
+                              first version        current version
+  length of the test          4,800 frames         14,400 frames
+  average time per frame      21.9 ms              4.8 ms
+  slowest frame               31.9 ms              9.4 ms
+  frames over 16.7 ms         4,159                0
+
+The two runs were different play sessions, so compare them loosely. The gap is far
+too big for that to matter.
+
+Where the 4.8 ms goes now [M]:
+  sound (Z80 program, two YM3438, RF5C68)      2.9 ms
+  sending the drawing to the graphics chip     0.8 ms
+  working out what to draw                     0.6 ms
+  everything else, mostly the game logic       about 0.5 ms (what is left over)
+
+What we changed:
+
+1. Rectangles instead of pixels. The old way walked every pixel of every layer, as
+   the board does. The new way makes a list of rectangles, back to front: one for
+   each visible background tile and one for each sprite. It keeps the board's own
+   layer order. A frame needed at most about 200 to 1,400 separate draws, usually
+   under 500 even in the busiest frame of any five seconds. [M]
+
+2. Nothing is drawn for empty tiles. We check once, when the game starts, which
+   16x16 tiles are completely blank, and never look at those again.
+
+3. The windows that cut layers into pieces become a short list of rectangles too.
+   Lines with the same window edges are merged. Most of the time that leaves one or
+   a few rectangles, not 224 lines.
+
+4. Each sprite is unpacked once and kept. The key is its ROM address, its size and
+   its format, NOT its colours, so the same picture in another palette costs
+   nothing. A run of about 14,700 frames needed 1,386 unpacked sprites and filled a
+   6 MB store once. [M]
+
+5. Colours are looked up in groups of 16. A palette group is only sent again if its
+   contents really changed.
+
+6. Text and the bitmap layer are compared with last time's copy and rebuilt only if
+   they differ.
+
+7. Sound chips make many samples per call. The original asks each FM chip for one
+   sample at a time. Ours works out the envelope and LFO steps for a whole run of
+   samples, then finishes one voice completely before starting the next, and gives
+   the same samples. Silent voices are skipped.
+
+Things we got wrong, or that are not perfect:
+  * Sprites from different priority groups can overlap in an order that plain
+    back-to-front drawing gets wrong. We settle that first, using depth. If you
+    draw in software, keep the game's own sprite order and split it by priority.
+  * Where two blended layers sit above a third and disagree about whether it should
+    show through, our renderer copies only the first. It did come up in that run.
+    We have not seen it look wrong.
+  * The board does a one-pass "darken" for some sprite colours. Two of those over
+    the same spot must darken it once, not twice.
+
+
+14. WHAT THAT MEANS FOR THE 32X
+-------------------------------
+
+All of this is [J] unless marked.
+
+The ideas that carry over directly, best value first:
+  * Skip blank tiles (2) and merge window lines (3). Both cost almost nothing and
+    remove a lot of drawing.
+  * Do the sprite unpacking (4) on your PC, not on the console. Store each sprite
+    once, as runs, and pick its colours when you draw.
+  * Send only the palettes that changed (5).
+  * Rebuild text only when it changes (6). Better still, give it to the Mega Drive.
+  * If you mix sound on an SH-2, do one voice for the whole buffer, then the next
+    (7). Going round all the voices for every sample wastes the cache.
+
+What does NOT carry over: the Wii has a graphics chip to fill the rectangles. On
+the 32X you fill them yourself. The list tells you what must be drawn, but the
+fill cost in section 4 still stands, so keeping last frame's background is still
+the way to go.
+
+A warning about the game logic. The "about 0.5 ms" above is roughly 365,000 cycles
+of a 729 MHz PowerPC, and one SH-2 gets about 383,000 cycles per frame. The two are
+not directly comparable:
+  * Our figure is only what is left after the parts we timed, so it includes
+    reading the controllers and other small jobs.
+  * It includes byte swapping on nearly every access, and building the System 32
+    sprite list. You can drop both.
+  * But an SH-2 is slower per cycle, and the cartridge makes it wait.
+So assume the logic could use most of one SH-2 at 60 Hz until you have timed it.
+That is why step 4 in section 10 comes before any drawing. If it is too slow, try
+in this order: remove the byte swapping, draw straight from the depth buckets
+instead of building the sprite list, then move the busiest functions to SDRAM.
+
+A cheap way to test your drawing: have it count what it cannot do. Ours sets a bit
+for each board feature it meets but does not support, such as flipped screens or
+running out of palettes, and writes that to the log. One play session then tells
+you which features the game really uses.
+
+
+15. FEEDBACK ON THE FIRST 32X VIDEO
+-----------------------------------
+
+From a 65 second, 60 frames a second recording of a 32X port, seen on 26 December
+2026. We only had the video, not the program, and don't know if it was recorded
+from a real console or an emulator.
+
+What already works: the floors, walls, spike gates, rings, explosions, "Go!" signs,
+life bar and Eggman's speech bubble all look right. That covers most of what
+sections 4 to 7 worried about.
+
+Speed:
+  * About 50 new pictures a second for most of the video. We counted the frames
+    that differ from the one before. [M]
+  * About 11 seconds in, by the breaking walls and the first "Go!" sign, it drops
+    to about 30 for a moment: every other frame is a repeat. [M]
+  * A recorder can drop frames too, so trust a counter inside the port over these
+    numbers. Log the time spent on game logic, background, sprites and sound
+    separately, and look at that spot first. [J]
+  * Our guess for that spot is many large wall pieces overlapping, so the same
+    pixels are drawn several times. Counting sprite pixels per frame would prove
+    or rule that out. [J]
+
+Worth checking:
+  * At about 45 seconds, at the bottom of the climbing wall, there is a pure black
+    block in the dark blue background to the right of the wall. It may be real
+    scenery, or a piece that is missing or has the wrong colours. Compare that spot
+    with the arcade game. We have not done so.
+
+Probably not a bug: the life bar flashes red and black when Sonic is hit. It looks
+like the game's own hit effect.
+
+
+Good luck. A 32X version of this game never came out, so it would be a great one
+to finally have.

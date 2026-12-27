@@ -1,0 +1,17 @@
+# built, or fetched by setup.sh
+build/
+third_party/
+*.o
+*.d
+*.elf
+*.dol
+# never commit the game's data, or anything made from it
+*.assets
+*.zip
+*.7z
+rom/
+local/
+*.nv
+*.log
+*.wav
+.DS_Store
