@@ -17,6 +17,7 @@ UPDATED 26 DECEMBER 2026. What is new:
   * Section 14 says what those lessons mean for a 32X version, including a
     warning about how much time the game logic itself may need.
   * Sections 1 and 10 have been corrected to match.
+  * Section 15 is feedback on a video of a 32X port of the game already running.
 
 
 1. THE SHORT VERSION
@@ -459,6 +460,39 @@ A cheap way to test your drawing: have it count what it cannot do. Ours sets a b
 for each board feature it meets but does not support, such as flipped screens or
 running out of palettes, and writes that to the log. One play session then tells
 you which features the game really uses.
+
+
+15. FEEDBACK ON THE FIRST 32X VIDEO
+-----------------------------------
+
+From a 65 second, 60 frames a second recording of a 32X port, seen on 26 December
+2026. We only had the video, not the program, and don't know if it was recorded
+from a real console or an emulator.
+
+What already works: the floors, walls, spike gates, rings, explosions, "Go!" signs,
+life bar and Eggman's speech bubble all look right. That covers most of what
+sections 4 to 7 worried about.
+
+Speed:
+  * About 50 new pictures a second for most of the video. We counted the frames
+    that differ from the one before. [M]
+  * About 11 seconds in, by the breaking walls and the first "Go!" sign, it drops
+    to about 30 for a moment: every other frame is a repeat. [M]
+  * A recorder can drop frames too, so trust a counter inside the port over these
+    numbers. Log the time spent on game logic, background, sprites and sound
+    separately, and look at that spot first. [J]
+  * Our guess for that spot is many large wall pieces overlapping, so the same
+    pixels are drawn several times. Counting sprite pixels per frame would prove
+    or rule that out. [J]
+
+Worth checking:
+  * At about 45 seconds, at the bottom of the climbing wall, there is a pure black
+    block in the dark blue background to the right of the wall. It may be real
+    scenery, or a piece that is missing or has the wrong colours. Compare that spot
+    with the arcade game. We have not done so.
+
+Probably not a bug: the life bar flashes red and black when Sonic is hit. It looks
+like the game's own hit effect.
 
 
 Good luck. A 32X version of this game never came out, so it would be a great one
